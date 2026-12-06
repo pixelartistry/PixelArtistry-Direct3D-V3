@@ -162,21 +162,29 @@ if errorlevel 1 (
 )
 for /f "usebackq delims=" %%G in (`nvidia-smi --query-gpu^=name^,memory.total --format^=csv^,noheader`) do echo        GPU: %%G
 
+rem Ask Python 3.12 for its own python.exe path and use that file, not the launcher. Do not trust
+rem errorlevel here: the new "Python install manager" py.exe exits with negative codes such as
+rem 0xA0000006 when 3.12 is missing, and "if errorlevel 1" counts a negative code as success.
 set "SYSPY="
-py -3.12 -c "import sys,sysconfig;sys.exit(0 if sysconfig.get_platform()=='win-amd64' else 1)" >nul 2>&1
-if not errorlevel 1 set "SYSPY=py -3.12"
+if exist "%T%\syspy.txt" del "%T%\syspy.txt"
+py -3.12 -c "import sys,sysconfig;print(sys.executable if sys.version_info[:2]==(3,12) and sysconfig.get_platform()=='win-amd64' else '')" > "%T%\syspy.txt" 2>nul
+if exist "%T%\syspy.txt" set /p SYSPY=<"%T%\syspy.txt"
+if defined SYSPY if not exist "%SYSPY%" set "SYSPY="
 if defined SYSPY goto :syspy_done
-python -c "import sys,sysconfig;sys.exit(0 if sys.version_info[:2]==(3,12) and sysconfig.get_platform()=='win-amd64' else 1)" >nul 2>&1
-if not errorlevel 1 set "SYSPY=python"
+if exist "%T%\syspy.txt" del "%T%\syspy.txt"
+python -c "import sys,sysconfig;print(sys.executable if sys.version_info[:2]==(3,12) and sysconfig.get_platform()=='win-amd64' else '')" > "%T%\syspy.txt" 2>nul
+if exist "%T%\syspy.txt" set /p SYSPY=<"%T%\syspy.txt"
+if defined SYSPY if not exist "%SYSPY%" set "SYSPY="
 :syspy_done
 if not defined SYSPY (
     echo.
     echo  [ERROR] 64-bit Python 3.12 is not installed on this PC.
     echo          The node pack builds its own Python environment and needs it for that
     echo          ^(ComfyUI's embedded Python cannot create one^).
-    echo          Install "Windows installer ^(64-bit^)" of Python 3.12 from
+    echo          Install the "Windows installer (64-bit)" of Python 3.12 from
     echo            https://www.python.org/downloads/windows/
     echo          keep "py launcher" ticked, then run this installer again.
+    echo          With the new "Python install manager", run "py install 3.12" instead.
     goto :fail
 )
 echo        Python 3.12 for the worker environment: %SYSPY%
@@ -328,8 +336,10 @@ set "SETUP_ARGS=--stage %STAGE%"
 if defined HAVE_RT set "SETUP_ARGS=--models-only --stage %STAGE%"
 if defined HAVE_MODELS set "SETUP_ARGS=--runtime-only"
 echo        Running the pack's setup ^(%SETUP_ARGS%^). This takes a while...
-%SYSPY% "%NODE_DIR%\setup_windows.py" %SETUP_ARGS%
-if errorlevel 1 (
+"%SYSPY%" "%NODE_DIR%\setup_windows.py" %SETUP_ARGS%
+set "SETUP_RC=%errorlevel%"
+if not exist "%WORKER%" set "SETUP_RC=1"
+if not "%SETUP_RC%"=="0" (
     echo.
     echo  [ERROR] The pack's setup failed. Read the messages above.
     echo          Common causes: no access to DINOv3 yet, no internet, not enough disk space.
@@ -436,6 +446,11 @@ if errorlevel 1 goto :fail
 rem ---------------------------------------------------------------- 7. verify
 echo.
 echo  [9/9] Checking the install...
+if not exist "%WORKER%" (
+    echo  [ERROR] The worker environment was not created: %WORKER% is missing.
+    echo          Run this installer again and read the messages of step [4/9].
+    goto :fail
+)
 "%WORKER%" -c "import torch,triton;print('       Direct3D-V3 worker: PyTorch',torch.__version__,'| Triton',triton.__version__,'| CUDA available:',torch.cuda.is_available())"
 if errorlevel 1 (
     echo  [ERROR] The worker environment does not start. Delete "%NODE_DIR%\.runtime" and run this again.
